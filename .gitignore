@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+*.tsbuildinfo
+.wrangler/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+agent-mesh.local.yaml
+*.key
+*.pem
+
+# Runtime data
+.agent-mesh/
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
