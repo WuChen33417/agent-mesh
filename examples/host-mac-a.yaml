@@ -1,0 +1,69 @@
+# 电脑 A（宿主机）：运行内嵌 MeshHub，配合樱花 FRP TCP 隧道映射 127.0.0.1:8787
+node:
+  id: mac-a
+  displayName: "My Hackintosh (Host)"
+  isHackintosh: true
+
+hub:
+  enabled: true
+  listenHost: "127.0.0.1"
+  listenPort: 8787
+  url: "ws://127.0.0.1:8787/ws"
+  fallbackUrls: []
+  heartbeatIntervalSec: 20
+
+room:
+  id: "demo-room-001"
+  # 建议使用 `pnpm agent-mesh init --role host` 自动生成高熵密钥
+  secret: "REPLACE_WITH_HIGH_ENTROPY_SECRET"
+
+control:
+  host: "127.0.0.1"
+  port: 18787
+
+security:
+  e2ee: true
+  defaultPermissionMode: readonly # readonly | ask | auto
+  redactSecrets: true
+  maxOutputBytes: 131072
+  approvalTimeoutSec: 120
+
+agents:
+  - id: codex
+    displayName: "Codex CLI (mac-a)"
+    adapter: codex
+    command: codex
+    cwd: "~/Projects/shared-repo"
+    allowedPaths:
+      - "~/Projects/shared-repo"
+    tags: ["coding", "refactor", "test", "review"]
+    permissionMode: readonly
+    maxConcurrency: 1
+    timeoutSec: 300
+    description: "OpenAI Codex headless worker (codex exec)"
+
+  - id: antigravity
+    displayName: "Antigravity CLI (mac-a)"
+    adapter: antigravity
+    command: agy
+    cwd: "~/Projects/shared-repo"
+    allowedPaths:
+      - "~/Projects/shared-repo"
+    tags: ["architecture", "review", "research", "coding"]
+    permissionMode: readonly
+    maxConcurrency: 1
+    timeoutSec: 300
+    description: "Google Antigravity headless worker (agy -p)"
+
+  - id: deepseek-harness
+    displayName: "DeepSeek Harness (mac-a)"
+    adapter: deepseek-harness
+    command: dsh
+    cwd: "~/Projects/shared-repo"
+    allowedPaths:
+      - "~/Projects/shared-repo"
+    tags: ["analysis", "review", "docs", "automation"]
+    permissionMode: readonly
+    maxConcurrency: 1
+    timeoutSec: 300
+    description: "DeepSeek Harness headless worker (dsh --profile headless)"

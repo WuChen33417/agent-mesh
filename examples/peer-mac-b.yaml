@@ -1,0 +1,68 @@
+# 电脑 B（朋友机）：无需安装樱花 FRP，直接连接电脑 A 的樱花穿透地址
+node:
+  id: mac-b
+  displayName: "Friend Hackintosh (Peer)"
+  isHackintosh: true
+
+hub:
+  enabled: false
+  # 替换为电脑 A 的樱花 FRP 节点域名和远程端口
+  url: "ws://cn-example.natfrp.cloud:12345/ws"
+  # 可选：以后启用 EasyTier P2P 或 IPv6 后，可把主地址改成 P2P/IPv6，樱花放这里兜底
+  fallbackUrls: []
+  heartbeatIntervalSec: 20
+
+room:
+  id: "demo-room-001"
+  secret: "REPLACE_WITH_SAME_SECRET_AS_HOST"
+
+control:
+  host: "127.0.0.1"
+  port: 18787
+
+security:
+  e2ee: true
+  defaultPermissionMode: ask # 收到远端任务时弹出 macOS 原生审批窗口
+  redactSecrets: true
+  maxOutputBytes: 131072
+  approvalTimeoutSec: 120
+
+agents:
+  - id: codex
+    displayName: "Codex CLI (mac-b)"
+    adapter: codex
+    command: codex
+    cwd: "~/Projects/shared-repo"
+    allowedPaths:
+      - "~/Projects/shared-repo"
+    tags: ["coding", "test", "review"]
+    permissionMode: ask
+    maxConcurrency: 1
+    timeoutSec: 300
+    description: "OpenAI Codex headless worker (codex exec)"
+
+  - id: antigravity
+    displayName: "Antigravity CLI (mac-b)"
+    adapter: antigravity
+    command: agy
+    cwd: "~/Projects/shared-repo"
+    allowedPaths:
+      - "~/Projects/shared-repo"
+    tags: ["architecture", "review", "research"]
+    permissionMode: readonly
+    maxConcurrency: 1
+    timeoutSec: 300
+    description: "Google Antigravity headless worker (agy -p)"
+
+  - id: deepseek-harness
+    displayName: "DeepSeek Harness (mac-b)"
+    adapter: deepseek-harness
+    command: dsh
+    cwd: "~/Projects/shared-repo"
+    allowedPaths:
+      - "~/Projects/shared-repo"
+    tags: ["analysis", "review", "docs", "test"]
+    permissionMode: ask
+    maxConcurrency: 1
+    timeoutSec: 300
+    description: "DeepSeek Harness headless worker (dsh --profile headless)"
