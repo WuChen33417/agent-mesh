@@ -44,29 +44,159 @@ flowchart TB
     Sakura <-->|"出站 WS (密文)"| DaemonB
 ```
 
-## 5 分钟快速上手
+## 详细部署与联调指南（电脑 A / 电脑 B / 单机自测）
+
+### 一、电脑 A（宿主机：开樱花 FRP）配置指南
+
+不用装 Docker，全程终端约 5 分钟搞定，两边都能互相调度对方的 Codex / Antigravity / DeepSeek Harness。
+
+1. **确认环境**（没有的话先装 Node.js 22+ 和 pnpm）：
+   ```bash
+   brew install node@22 pnpm
+   ```
+2. **拉取项目并编译**：
+   ```bash
+   git clone https://github.com/WuChen33417/agent-mesh.git
+   cd agent-mesh
+   pnpm install && pnpm build
+   ```
+3. **生成宿主机配置**：
+   ```bash
+   pnpm agent-mesh init --role host --name mac-a
+   ```
+   运行后会生成 `agent-mesh.local.yaml`（已加入 `.gitignore`，不会上传），终端会打印 **`Room ID`** 和 **`Room Secret`**（请留存并通过私信发给电脑 B）。
+4. **在樱花 FRP 开一条 TCP 隧道并启动 `frpc`**：
+   - 隧道类型：`TCP`
+   - 本地 IP：`127.0.0.1`
+   - 本地端口：`8787`（**注意：只映射 `8787`，不要映射 `18787`**）
+   - 记下分配给你的 **「节点域名」** 和 **「远程端口」**（例如 `cn-xxx.natfrp.cloud:12345`）
+5. **启动 AgentMesh**（自动拉起内嵌 Hub 监听 `127.0.0.1:8787`，保持窗口别关）：
+   ```bash
+   pnpm agent-mesh start
+   ```
+6. **验证外网穿透是否打通**（建议用**手机 4G/5G 异地外网**或浏览器打开）：
+   ```text
+   http://<你的樱花节点域名>:<远程端口>/health
+   ```
+   看到 `{"ok":true,...}` 就说明外网已经通了。
+7. **把以下 3 样私信发给电脑 B**：
+   - 樱花节点域名和远程端口（例如 `cn-xxx.natfrp.cloud:12345`）
+   - 第 3 步打印的 `Room ID`
+   - 第 3 步打印的 `Room Secret`
+8. **挂到本机主 Agent**（新开终端运行）：
+   ```bash
+   cd agent-mesh
+   pnpm agent-mesh mcp-config
+   ```
+   按输出复制粘贴即可：
+   - **Codex**：直接复制运行打印出的 `codex mcp add ...` 命令
+   - **Antigravity**：复制 `mcpServers` JSON 贴进 MCP 配置
+   - **DeepSeek Harness**：复制 `plugins` YAML 贴进 DSH 配置
+
+> **安全说明**：免费樱花 TCP 隧道不会裸奔——内置 `HMAC-SHA256` 挑战鉴权（公网扫端口直接 `4001` 拒连）+ `X25519 / AES-256-GCM` 端到端加密（穿透节点看不到明文提示词和代码）。宿主机默认 `readonly` 只读模式；如需每次远程调用先弹 macOS 确认框，可将 `agent-mesh.local.yaml` 中对应 Agent 的 `permissionMode` 改为 `ask`，也可修改 `cwd` / `allowedPaths` 限制可访问目录。
+
+---
+
+### 二、电脑 B（朋友机：免装穿透）配置指南
+
+不用装樱花 FRP，也不用装 Docker，全程终端约 3 分钟搞定。
+
+1. **确认环境**（没有的话先装 Node.js 22+ 和 pnpm）：
+   ```bash
+   brew install node@22 pnpm
+   ```
+2. **拉取项目并编译**：
+   ```bash
+   git clone https://github.com/WuChen33417/agent-mesh.git
+   cd agent-mesh
+   pnpm install && pnpm build
+   ```
+3. **生成连接配置**（将占位符替换为电脑 A 私信发来的 3 个值）：
+   ```bash
+   pnpm agent-mesh init --role peer --name mac-b \
+     --hub-url ws://<樱花节点域名>:<远程端口>/ws \
+     --room <ROOM_ID> \
+     --secret <ROOM_SECRET>
+   ```
+4. **启动守护进程连入**（保持窗口别关）：
+   ```bash
+   pnpm agent-mesh start
+   ```
+   看到终端打印出 `Synced manifest from mac-a` 即表示已通过端到端加密成功连上。
+5. **验证在线状态**（新开终端窗口）：
+   ```bash
+   cd agent-mesh
+   pnpm agent-mesh status
+   ```
+6. **挂到本机主 Agent**（新开终端运行）：
+   ```bash
+   pnpm agent-mesh mcp-config
+   ```
+   按终端打印的本机绝对路径配置挂载到 Codex / Antigravity / DeepSeek Harness 即可。
+
+> **安全说明**：通信全程走 `X25519 + AES-256-GCM` 端到端加密，樱花节点看不到任何提示词和代码。电脑 B 默认是 `ask` 权限：收到远程任务时屏幕会先弹出 macOS 系统确认框，点 **「允许执行」** 才会运行；如需限制目录，修改 `agent-mesh.local.yaml` 中的 `cwd` / `allowedPaths` 即可。默认配置了 `codex` / `antigravity` / `deepseek-harness`，按需删改未安装的 CLI。
+
+---
+
+### 三、单机绕樱花公网回环自测（电脑 B 暂不可用时联调）
+
+如果只有电脑 A 可用，可在同一台黑苹果上再开一个测试节点 `mac-b-test` 并故意连向**樱花公网地址**（绕出公网再穿回自己），配合手机 4G/5G 打开 `/health`，3 分钟即可验完整条链路。
+
+保持运行 `mac-a` 的终端和樱花 `frpc` 都开着，另开两个终端：
+
+#### 终端 2：启动走樱花公网地址的模拟节点（`mac-b-test`）
 
 ```bash
-# 1. 两台黑苹果均需安装 Node.js 22+ 与 pnpm，克隆并构建
-git clone https://github.com/WuChen33417/agent-mesh.git
 cd agent-mesh
-pnpm install && pnpm build
-
-# 2. 电脑 A（运行樱花 FRP 映射 127.0.0.1:8787）生成宿主机配置并启动
-pnpm agent-mesh init --role host --name mac-a
-pnpm agent-mesh start
-
-# 3. 电脑 B（免装穿透）使用电脑 A 生成的 roomId / secret 和樱花公网地址初始化并启动
-pnpm agent-mesh init --role peer --name mac-b \
+pnpm agent-mesh init --role peer --name mac-b-test \
   --hub-url ws://<樱花节点域名>:<远程端口>/ws \
-  --room <ROOM_ID> --secret <ROOM_SECRET>
-pnpm agent-mesh start
+  --room <ROOM_ID> \
+  --secret <ROOM_SECRET> \
+  --out /tmp/agent-mesh-peer-test.yaml
 
-# 4. 一键打印 Codex / Antigravity / DeepSeek Harness 的 MCP 接入配置
-pnpm agent-mesh mcp-config
+# 改一下模拟节点的本地控制端口，避免与 mac-a 的 18787 冲突
+sed -i '' 's/port: 18787/port: 18788/' /tmp/agent-mesh-peer-test.yaml
+
+# 启动模拟节点
+pnpm agent-mesh start --config /tmp/agent-mesh-peer-test.yaml
 ```
 
-详细步骤见 [樱花 FRP 双黑苹果部署与三大 Agent 接入指南 (`docs/sakura-frp-setup.md`)](docs/sakura-frp-setup.md)。
+> **验证点 1**：终端 1 和终端 2 都打印出 `Synced manifest from mac-b-test` / `mac-a`，即说明樱花公网穿透 + HMAC 鉴权 + E2EE 端到端加密全通。
+
+#### 终端 3：发起真实任务联调
+
+```bash
+cd agent-mesh
+
+# 1. 查看两边节点和 Agent 列表
+pnpm agent-mesh status
+
+# 2. 分别实测三大 Agent（按本机已安装的测即可）
+# antigravity 默认 readonly，直接运行
+pnpm agent-mesh dispatch --node mac-b-test --agent antigravity --prompt "用一句话回复：antigravity 联调成功"
+
+# codex 与 deepseek-harness 在 peer 里默认 ask 模式，屏幕会弹 macOS 确认框，点「允许执行」
+pnpm agent-mesh dispatch --node mac-b-test --agent codex --prompt "用一句话回复：codex 联调成功"
+pnpm agent-mesh dispatch --node mac-b-test --agent deepseek-harness --prompt "用一句话回复：dsh 联调成功"
+
+# 3. 测跨节点自动分工 + 结果汇总（自动拆给 mac-a 与 mac-b-test 并行执行）
+pnpm agent-mesh dispatch --goal "总结当前目录 README.md 的核心作用，并给出 1 条改进建议"
+```
+
+#### 测完清理测试文件
+
+在终端 2 按 `Ctrl+C` 停掉模拟节点，然后运行：
+
+```bash
+rm -f /tmp/agent-mesh-peer-test.yaml
+```
+
+> **排障提示**：
+> - 若未出现 `Synced manifest`：检查樱花地址是否漏掉 `/ws` 或 `frpc` 是否正确映射了 `127.0.0.1:8787`。
+> - 若连上了但某个 Agent（`codex` / `agy` / `dsh`）报错退出：通常是本地 CLI 命令名、登录态或版本参数差异，查看终端 3 返回的 `error` 字段即可定位。
+
+更多细节见 [樱花 FRP 双黑苹果部署与三大 Agent 接入指南 (`docs/sakura-frp-setup.md`)](docs/sakura-frp-setup.md)。
+
 
 ## Monorepo 目录结构
 
