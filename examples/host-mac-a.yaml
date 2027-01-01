@@ -21,6 +21,12 @@ control:
   host: "127.0.0.1"
   port: 18787
 
+# iPhone 手机端实时汇总与远程调度控制台（复用现有 8787 樱花隧道，无需额外开端口）
+mobile:
+  enabled: true
+  # 建议使用 `pnpm agent-mesh init --role host` 或 `pnpm agent-mesh mobile-enable` 自动生成
+  token: "REPLACE_WITH_HIGH_ENTROPY_MOBILE_TOKEN"
+
 security:
   e2ee: true
   defaultPermissionMode: readonly # readonly | ask | auto

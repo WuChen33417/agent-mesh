@@ -19,6 +19,10 @@ export interface MeshHubOptions {
   heartbeatTimeoutMs?: number;
   authTimeoutMs?: number;
   maxPayloadBytes?: number;
+  httpHandler?: (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ) => boolean | Promise<boolean>;
   onForward?: (msg: EnvelopeForwardMessage, raw: string) => void;
   logger?: (level: "info" | "warn" | "error", msg: string) => void;
 }
@@ -45,6 +49,10 @@ export class MeshHub {
   private readonly heartbeatTimeoutMs: number;
   private readonly authTimeoutMs: number;
   private readonly maxPayloadBytes: number;
+  private readonly httpHandler?: (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ) => boolean | Promise<boolean>;
   private readonly onForward?: (msg: EnvelopeForwardMessage, raw: string) => void;
   private readonly log: (level: "info" | "warn" | "error", msg: string) => void;
 
@@ -61,6 +69,7 @@ export class MeshHub {
     this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 90_000;
     this.authTimeoutMs = options.authTimeoutMs ?? 10_000;
     this.maxPayloadBytes = options.maxPayloadBytes ?? 4 * 1024 * 1024;
+    this.httpHandler = options.httpHandler;
     this.onForward = options.onForward;
     this.log = options.logger ?? (() => {});
   }
@@ -87,6 +96,25 @@ export class MeshHub {
         res.end(body);
         return;
       }
+
+      if (this.httpHandler) {
+        Promise.resolve(this.httpHandler(req, res))
+          .then((handled) => {
+            if (!handled && !res.headersSent && !res.writableEnded) {
+              res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+              res.end("Not Found");
+            }
+          })
+          .catch((err) => {
+            this.log("error", `HTTP handler error: ${err instanceof Error ? err.message : String(err)}`);
+            if (!res.headersSent && !res.writableEnded) {
+              res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
+              res.end(JSON.stringify({ error: "Internal Server Error" }));
+            }
+          });
+        return;
+      }
+
       res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
       res.end("Not Found");
     });

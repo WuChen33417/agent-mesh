@@ -161,3 +161,14 @@ hub:
 ```
 
 无需改任何业务代码或 MCP 配置！
+
+---
+
+## 8. iPhone 手机端实时汇总控制台（复用 8787 隧道）
+
+电脑 A 宿主机已内置针对 iPhone 优化的 Web 控制台（PWA）：
+
+- 新执行 `pnpm agent-mesh init --role host` 会默认启用并生成 `Mobile Token`；
+- 已有旧配置时运行 `pnpm agent-mesh mobile-enable` 并重启 `pnpm agent-mesh start` 即可开启（不影响原有 `room.secret`）；
+- iPhone Safari 打开 `http://<樱花节点域名>:<远程端口>/`，输入 `Mobile Token` 登录，点「分享 → 添加到主屏幕」；
+- 可实时汇总查看双机所有 Agent 的消息、分工与日志（跨机经 E2EE `activity.event` 同步），并直接从手机向 `mac-a`、`mac-b` 或自动分工派发任务。
