@@ -33,9 +33,22 @@ function strFlag(flags: Map<string, string | boolean>, key: string): string | un
   return typeof val === "string" ? val : undefined;
 }
 
+function deriveHttpUrlFromWs(wsUrl: string): string {
+  try {
+    const u = new URL(wsUrl);
+    u.protocol = u.protocol === "wss:" ? "https:" : "http:";
+    u.pathname = "/";
+    u.search = "";
+    u.hash = "";
+    return u.toString();
+  } catch {
+    return "http://<樱花节点域名>:<远程端口>/";
+  }
+}
+
 function printHelp(): void {
   console.log(`AgentMesh CLI (v0.1.0)
-Remote multi-agent collaboration for x86_64 Hackintosh (SakuraFrp / P2P / E2EE)
+Remote multi-agent collaboration for x86_64 Hackintosh (SakuraFrp / P2P / E2EE / iPhone PWA)
 
 Usage:
   agent-mesh init [--role host|peer] [--name <nodeId>] [--hub-url <ws://...>] [--room <roomId>] [--secret <secret>] [--out <file>]
@@ -43,6 +56,8 @@ Usage:
   agent-mesh hub [--host 127.0.0.1] [--port 8787] [--room <roomId>] [--secret <secret>]
   agent-mesh status [--control-url <http://127.0.0.1:18787>] [--token <token>]
   agent-mesh dispatch (--goal "<text>" | --node <id> --agent <id> --prompt "<text>") [--control-url <url>] [--token <token>]
+  agent-mesh mobile-enable [--config <file>] [--public-url <http://host:port>] [--rotate]
+  agent-mesh mobile-url [--config <file>] [--public-url <http://host:port>]
   agent-mesh mcp-config [--control-url <http://127.0.0.1:18787>]
 `);
 }
@@ -79,6 +94,9 @@ async function cmdInit(flags: Map<string, string | boolean>): Promise<void> {
   console.log(`Role: ${roleRaw} | Node ID: ${cfg.node.id}`);
   console.log(`Room ID: ${cfg.room.id}`);
   console.log(`Room Secret: ${cfg.room.secret}`);
+  if (cfg.mobile?.enabled && cfg.mobile.token) {
+    console.log(`Mobile Token: ${cfg.mobile.token}`);
+  }
   if (roleRaw === "host") {
     console.log("\n下一步（电脑 A 宿主机）：");
     console.log("1. 在樱花 FRP 创建 TCP 隧道，本地指向 127.0.0.1:8787 并启动 frpc。");
@@ -87,6 +105,12 @@ async function cmdInit(flags: Map<string, string | boolean>): Promise<void> {
     console.log(
       `   pnpm agent-mesh init --role peer --name mac-b --hub-url ws://<樱花节点域名>:<远程端口>/ws --room ${cfg.room.id} --secret ${cfg.room.secret}`,
     );
+    if (cfg.mobile?.token) {
+      console.log("4. iPhone 手机端实时控制台（复用同一条 8787 隧道，无需额外开端口）：");
+      console.log("   Safari 打开 http://<樱花节点域名>:<远程端口>/");
+      console.log(`   输入 Mobile Token: ${cfg.mobile.token}`);
+      console.log("   然后点 Safari 底部「分享 → 添加到主屏幕」");
+    }
   } else {
     console.log("\n下一步（电脑 B 朋友机）：");
     console.log(`1. 按需修改 ${outPath} 中的 cwd / allowedPaths / permissionMode。`);
@@ -110,6 +134,11 @@ async function cmdStart(flags: Map<string, string | boolean>): Promise<void> {
   console.log(`  Control IPC: ${info.controlUrl}`);
   console.log(`  Room ID:     ${config.room.id}`);
   console.log("  E2EE:        X25519 + HKDF-SHA256 + AES-256-GCM (enabled)");
+  if (config.hub.enabled && config.mobile?.enabled && config.mobile.token) {
+    console.log(
+      `  Mobile UI:   http://${config.hub.listenHost}:${config.hub.listenPort}/ (via SakuraFrp tunnel, token required)`,
+    );
+  }
 
   const shutdown = async () => {
     console.log("\nShutting down AgentMesh daemon...");
@@ -145,6 +174,59 @@ async function cmdHub(flags: Map<string, string | boolean>): Promise<void> {
   };
   process.once("SIGINT", () => void shutdown());
   process.once("SIGTERM", () => void shutdown());
+}
+
+function cmdMobileEnable(flags: Map<string, string | boolean>): void {
+  const configPath = path.resolve(strFlag(flags, "config") ?? "agent-mesh.local.yaml");
+  const publicUrl = strFlag(flags, "public-url");
+  const rotate = flags.get("rotate") === true;
+
+  if (!fs.existsSync(configPath)) {
+    throw new Error(`Config file not found: ${configPath}`);
+  }
+  const raw = fs.readFileSync(configPath, "utf8");
+  const parsed = (YAML.parse(raw) ?? {}) as Record<string, unknown>;
+  const prevMobile = (parsed.mobile ?? {}) as { enabled?: boolean; token?: string; publicUrl?: string };
+  const token = rotate || !prevMobile.token || prevMobile.token.length < 12
+    ? generateRoomSecret()
+    : prevMobile.token;
+
+  parsed.mobile = {
+    enabled: true,
+    token,
+    ...(publicUrl ? { publicUrl } : prevMobile.publicUrl ? { publicUrl: prevMobile.publicUrl } : {}),
+  };
+
+  fs.writeFileSync(configPath, YAML.stringify(parsed), "utf8");
+  const displayUrl = publicUrl ?? prevMobile.publicUrl ?? "http://<樱花节点域名>:<远程端口>/";
+  console.log(`Mobile console enabled in: ${configPath}`);
+  console.log(`Mobile URL:   ${displayUrl}`);
+  console.log(`Mobile Token: ${token}`);
+  console.log("\n重启生效：");
+  console.log(`  pnpm agent-mesh start --config "${configPath}"`);
+  console.log("\niPhone Safari 打开上述网址，输入 Mobile Token 登录，点「分享 → 添加到主屏幕」即可。");
+}
+
+function cmdMobileUrl(flags: Map<string, string | boolean>): void {
+  const configPath = path.resolve(strFlag(flags, "config") ?? "agent-mesh.local.yaml");
+  const config = loadDaemonConfig(configPath);
+  const publicUrl =
+    strFlag(flags, "public-url") ??
+    config.mobile?.publicUrl ??
+    (config.hub.enabled
+      ? "http://<樱花节点域名>:<远程端口>/"
+      : deriveHttpUrlFromWs(config.hub.url));
+
+  console.log(`Config:       ${configPath}`);
+  console.log(`Enabled:      ${config.mobile?.enabled ? "yes" : "no"}`);
+  console.log(`Mobile URL:   ${publicUrl}`);
+  if (config.mobile?.token) {
+    console.log(`Mobile Token: ${config.mobile.token}`);
+  } else {
+    console.log("Mobile Token: (not configured — run `pnpm agent-mesh mobile-enable`)");
+  }
+  console.log(`Local URL:    http://${config.control.host}:${config.control.port}/`);
+  console.log("\niPhone 使用方法：Safari 打开 Mobile URL -> 输入 Mobile Token -> 点「分享 → 添加到主屏幕」。");
 }
 
 async function fetchControl(
@@ -275,6 +357,12 @@ async function main(): Promise<void> {
       break;
     case "dispatch":
       await cmdDispatch(flags);
+      break;
+    case "mobile-enable":
+      cmdMobileEnable(flags);
+      break;
+    case "mobile-url":
+      cmdMobileUrl(flags);
       break;
     case "mcp-config":
       cmdMcpConfig(flags);

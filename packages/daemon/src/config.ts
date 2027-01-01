@@ -39,6 +39,17 @@ export const PlannerConfigSchema = z
   .optional();
 export type PlannerConfig = z.infer<typeof PlannerConfigSchema>;
 
+export const MobileConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    token: z.string().min(12).optional(),
+    publicUrl: z.string().optional(),
+  })
+  .refine((m) => !m.enabled || (typeof m.token === "string" && m.token.length >= 12), {
+    message: "mobile.token (min 12 chars) is required when mobile.enabled is true",
+  });
+export type MobileConfig = z.infer<typeof MobileConfigSchema>;
+
 export const DaemonConfigSchema = z.object({
   node: z.object({
     id: z.string().min(1),
@@ -64,6 +75,7 @@ export const DaemonConfigSchema = z.object({
       token: z.string().optional(),
     })
     .default({ host: "127.0.0.1", port: 18787 }),
+  mobile: MobileConfigSchema.optional(),
   security: z
     .object({
       e2ee: z.boolean().default(true),
@@ -106,6 +118,7 @@ export interface CreateDefaultConfigOptions {
   hubUrl?: string;
   roomId?: string;
   roomSecret?: string;
+  mobileToken?: string;
   workspaceRoot?: string;
 }
 
@@ -141,6 +154,18 @@ export function createDefaultConfig(opts: CreateDefaultConfigOptions): DaemonCon
       host: "127.0.0.1",
       port: 18787,
     },
+    ...(isHost
+      ? {
+          mobile: {
+            enabled: true,
+            token: opts.mobileToken ?? generateRoomSecret(),
+          },
+        }
+      : {
+          mobile: {
+            enabled: false,
+          },
+        }),
     security: {
       e2ee: true,
       defaultPermissionMode: defaultMode,

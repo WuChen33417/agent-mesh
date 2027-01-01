@@ -9,6 +9,7 @@ import {
   deriveSharedKey,
   encryptDataMessage,
   generateX25519KeyPair,
+  type ActivityEvent,
   type AggregatedBatchReport,
   type AgentCapability,
   type BatchSubtaskInput,
@@ -23,10 +24,12 @@ import {
   type X25519KeyPair,
 } from "@agent-mesh/protocol";
 import { MeshHub } from "@agent-mesh/relay";
+import { ActivityStore, type ActivitySnapshot } from "./activity-store.js";
 import { createAdapter, type AgentAdapter } from "./adapters/index.js";
 import { aggregateBatchResults, summarizeOutput, type PlannedTaskMeta } from "./aggregator.js";
 import type { AgentConfig, DaemonConfig } from "./config.js";
 import { ControlServer } from "./control-server.js";
+import { MobileWebHandler } from "./mobile-handler.js";
 import { planCollaborativeGoal } from "./planner.js";
 import {
   assertPathAllowed,
@@ -89,7 +92,12 @@ export class MeshDaemon {
   private readonly taskRecords = new Map<string, RunningTaskInfo>();
   private readonly batchReports = new Map<string, AggregatedBatchReport>();
 
+  private readonly activityStore = new ActivityStore();
+  private readonly rosterListeners = new Set<() => void>();
+
   private embeddedHub: MeshHub | null = null;
+  private hubMobileHandler: MobileWebHandler | null = null;
+  private localMobileHandler: MobileWebHandler | null = null;
   private controlServer: ControlServer | null = null;
   private controlUrl = "";
   private hubUrl = "";
@@ -121,10 +129,20 @@ export class MeshDaemon {
     this.hubUrl = this.config.hub.url;
 
     if (this.config.hub.enabled) {
+      if (this.config.mobile?.enabled && this.config.mobile.token) {
+        this.hubMobileHandler = new MobileWebHandler({
+          daemon: this,
+          requireAuth: true,
+          token: this.config.mobile.token,
+        });
+      }
       this.embeddedHub = new MeshHub({
         host: this.config.hub.listenHost,
         port: this.config.hub.listenPort,
         roomSecrets: { [this.config.room.id]: this.config.room.secret },
+        httpHandler: this.hubMobileHandler
+          ? (req, res) => this.hubMobileHandler!.handle(req, res)
+          : undefined,
         onForward: this.onHubForward,
         logger: this.log,
       });
@@ -136,11 +154,18 @@ export class MeshDaemon {
       }
     }
 
+    this.localMobileHandler = new MobileWebHandler({
+      daemon: this,
+      requireAuth: Boolean(this.config.control.token),
+      token: this.config.control.token,
+    });
+
     this.controlServer = new ControlServer({
       host: this.config.control.host,
       port: this.config.control.port,
       token: this.config.control.token,
       daemon: this,
+      mobileHandler: this.localMobileHandler,
     });
     const ctrlAddr = await this.controlServer.start();
     this.controlUrl = ctrlAddr.url;
@@ -194,6 +219,16 @@ export class MeshDaemon {
       this.ws = null;
     }
     this.wsConnected = false;
+
+    if (this.localMobileHandler) {
+      this.localMobileHandler.close();
+      this.localMobileHandler = null;
+    }
+
+    if (this.hubMobileHandler) {
+      this.hubMobileHandler.close();
+      this.hubMobileHandler = null;
+    }
 
     if (this.controlServer) {
       await this.controlServer.stop();
@@ -284,9 +319,57 @@ export class MeshDaemon {
     throw new Error(`Timed out waiting for manifest from peer "${peerNodeId}"`);
   }
 
+  getActivitySnapshot(): ActivitySnapshot {
+    return this.activityStore.getSnapshot();
+  }
+
+  subscribeActivity(listener: (event: ActivityEvent) => void): () => void {
+    return this.activityStore.subscribe(listener);
+  }
+
+  subscribeRoster(listener: () => void): () => void {
+    this.rosterListeners.add(listener);
+    return () => {
+      this.rosterListeners.delete(listener);
+    };
+  }
+
+  private notifyRosterListeners(): void {
+    for (const listener of this.rosterListeners) {
+      try {
+        listener();
+      } catch {
+        // isolate subscriber errors
+      }
+    }
+  }
+
+  private emitActivity(
+    partial: Omit<ActivityEvent, "eventId" | "timestamp" | "originNodeId">,
+  ): void {
+    const safeRedact = (val: string | undefined) =>
+      val !== undefined && this.config.security.redactSecrets ? redactSecrets(val) : val;
+
+    const event: ActivityEvent = {
+      ...partial,
+      eventId: randomUUID(),
+      timestamp: new Date().toISOString(),
+      originNodeId: this.config.node.id,
+      ...(partial.prompt !== undefined ? { prompt: safeRedact(partial.prompt) } : {}),
+      ...(partial.logLine !== undefined ? { logLine: safeRedact(partial.logLine) } : {}),
+    };
+
+    this.activityStore.ingest(event);
+    for (const [peerId, peer] of this.roster.entries()) {
+      if (peerId === this.config.node.id || !peer.online || !this.peerKeys.has(peerId)) continue;
+      this.sendEncryptedToPeer(peerId, { type: "activity.event", event });
+    }
+  }
+
   async sendTask(input: {
     batchId?: string;
     taskId?: string;
+    initiator?: string;
     nodeId: string;
     agentId: string;
     prompt: string;
@@ -297,6 +380,7 @@ export class MeshDaemon {
     dependsOn?: string[];
   }): Promise<TaskResultMessage> {
     const taskId = input.taskId ?? `task-${randomUUID().slice(0, 8)}`;
+    const initiator = input.initiator ?? this.config.node.id;
     const dispatch: TaskDispatchMessage = {
       type: "task.dispatch",
       ...(input.batchId ? { batchId: input.batchId } : {}),
@@ -324,13 +408,53 @@ export class MeshDaemon {
       logs: [],
     };
     this.taskRecords.set(taskId, record);
+    this.emitActivity({
+      initiator,
+      kind: "task.created",
+      batchId: input.batchId,
+      taskId,
+      targetNodeId: input.nodeId,
+      targetAgentId: input.agentId,
+      prompt: input.prompt,
+      dependsOn: input.dependsOn,
+      state: "queued",
+    });
 
     if (input.nodeId === this.config.node.id) {
+      this.emitActivity({
+        initiator,
+        kind: "task.state",
+        batchId: input.batchId,
+        taskId,
+        targetNodeId: input.nodeId,
+        targetAgentId: input.agentId,
+        state: "running",
+      });
       const result = await this.executeLocalTask(dispatch, this.config.node.id, (stream, chunk) => {
-        record.logs.push(`[${stream}] ${chunk}`);
+        const line = `[${stream}] ${chunk}`;
+        record.logs.push(line);
+        this.emitActivity({
+          initiator,
+          kind: "task.log",
+          batchId: input.batchId,
+          taskId,
+          targetNodeId: input.nodeId,
+          targetAgentId: input.agentId,
+          logLine: line.slice(0, 1000),
+        });
       });
       record.state = result.status;
       record.result = result;
+      this.emitActivity({
+        initiator,
+        kind: "task.completed",
+        batchId: input.batchId,
+        taskId,
+        targetNodeId: input.nodeId,
+        targetAgentId: input.agentId,
+        state: result.status,
+        result,
+      });
       return result;
     }
 
@@ -347,6 +471,16 @@ export class MeshDaemon {
       );
       record.state = "failed";
       record.result = offlineRes;
+      this.emitActivity({
+        initiator,
+        kind: "task.completed",
+        batchId: input.batchId,
+        taskId,
+        targetNodeId: input.nodeId,
+        targetAgentId: input.agentId,
+        state: "failed",
+        result: offlineRes,
+      });
       return offlineRes;
     }
 
@@ -377,14 +511,31 @@ export class MeshDaemon {
     const result = await resultPromise;
     record.state = result.status;
     record.result = result;
+    this.emitActivity({
+      initiator,
+      kind: "task.completed",
+      batchId: input.batchId,
+      taskId,
+      targetNodeId: input.nodeId,
+      targetAgentId: input.agentId,
+      state: result.status,
+      result,
+    });
     return result;
   }
 
   async dispatchBatch(
     subtasks: BatchSubtaskInput[],
-    options?: { goal?: string; batchId?: string },
+    options?: {
+      goal?: string;
+      batchId?: string;
+      initiator?: string;
+      planMode?: "lead" | "llm" | "deterministic";
+    },
   ): Promise<AggregatedBatchReport> {
     const batchId = options?.batchId ?? `batch-${randomUUID().slice(0, 8)}`;
+    const initiator = options?.initiator ?? this.config.node.id;
+    const planMode = options?.planMode ?? "lead";
 
     // Normalize IDs and build dependency graph
     const normalized = subtasks.map((sub, idx) => {
@@ -411,6 +562,21 @@ export class MeshDaemon {
         }
       }
     }
+
+    this.emitActivity({
+      initiator,
+      kind: "batch.started",
+      batchId,
+      goal: options?.goal,
+      planMode,
+      plannedTasks: normalized.map((n) => ({
+        taskId: n.taskId,
+        nodeId: n.sub.nodeId,
+        agentId: n.sub.agentId,
+        prompt: n.sub.prompt,
+        dependsOn: n.sub.dependsOn,
+      })),
+    });
 
     const completedAliases = new Set<string>();
     const remaining = new Set(normalized.map((n) => n.alias));
@@ -443,6 +609,7 @@ export class MeshDaemon {
           const res = await this.sendTask({
             batchId,
             taskId: item.taskId,
+            initiator,
             nodeId: item.sub.nodeId,
             agentId: item.sub.agentId,
             prompt: enrichedPrompt,
@@ -467,22 +634,58 @@ export class MeshDaemon {
 
     const report = aggregateBatchResults(batchId, options?.goal, plannedMeta, resultMap);
     this.batchReports.set(batchId, report);
+    this.emitActivity({
+      initiator,
+      kind: "batch.completed",
+      batchId,
+      goal: options?.goal,
+      planMode,
+      report,
+    });
     return report;
   }
 
   async planAndDispatch(
     goal: string,
-    options?: { preferredNodes?: string[] },
+    options?: { preferredNodes?: string[]; batchId?: string; initiator?: string },
   ): Promise<{ mode: "llm" | "deterministic"; tasks: BatchSubtaskInput[]; report: AggregatedBatchReport }> {
+    const batchId = options?.batchId ?? `batch-${randomUUID().slice(0, 8)}`;
+    const initiator = options?.initiator ?? this.config.node.id;
     const manifests = this.listOnlineAgents({ onlineOnly: true });
-    const plan = await planCollaborativeGoal(
+    let plan: { mode: "llm" | "deterministic"; tasks: BatchSubtaskInput[] };
+    try {
+      plan = await planCollaborativeGoal(
+        goal,
+        manifests,
+        this.config.node.id,
+        this.config.planner,
+        options?.preferredNodes,
+      );
+    } catch (err) {
+      this.emitActivity({
+        initiator,
+        kind: "batch.completed",
+        batchId,
+        goal,
+        planMode: "deterministic",
+        report: {
+          batchId,
+          goal,
+          status: "failed",
+          summary: err instanceof Error ? err.message : String(err),
+          results: [],
+          conflicts: [],
+          degradedNotes: [err instanceof Error ? err.message : String(err)],
+        },
+      });
+      throw err;
+    }
+    const report = await this.dispatchBatch(plan.tasks, {
       goal,
-      manifests,
-      this.config.node.id,
-      this.config.planner,
-      options?.preferredNodes,
-    );
-    const report = await this.dispatchBatch(plan.tasks, { goal });
+      batchId,
+      initiator,
+      planMode: plan.mode,
+    });
     return {
       mode: plan.mode,
       tasks: plan.tasks,
@@ -687,6 +890,7 @@ export class MeshDaemon {
         this.peerKeys.delete(peerId);
       }
     }
+    this.notifyRosterListeners();
   }
 
   private broadcastManifest(): void {
@@ -695,6 +899,7 @@ export class MeshDaemon {
       if (peerId === this.config.node.id || !peer.online || !this.peerKeys.has(peerId)) continue;
       this.sendEncryptedToPeer(peerId, { type: "manifest.sync", manifest });
     }
+    this.notifyRosterListeners();
   }
 
   private sendEncryptedToPeer(toNodeId: string, payload: DataMessage): void {
@@ -756,6 +961,13 @@ export class MeshDaemon {
         "info",
         `Synced manifest from ${env.fromNodeId}: agents=[${msg.manifest.agents.map((a) => a.id).join(", ")}]`,
       );
+      this.notifyRosterListeners();
+      return;
+    }
+
+    // NEVER re-broadcast incoming activity events to prevent infinite forwarding loops
+    if (msg.type === "activity.event") {
+      this.activityStore.ingest(msg.event);
       return;
     }
 
@@ -766,22 +978,61 @@ export class MeshDaemon {
 
     if (msg.type === "task.stream") {
       const rec = this.taskRecords.get(msg.taskId);
-      rec?.logs.push(`[${msg.stream}] ${msg.chunk}`);
+      const line = `[${msg.stream}] ${msg.chunk}`;
+      rec?.logs.push(line);
+      this.activityStore.ingest({
+        eventId: randomUUID(),
+        timestamp: new Date().toISOString(),
+        originNodeId: env.fromNodeId,
+        initiator: rec?.nodeId ? this.config.node.id : env.fromNodeId,
+        kind: "task.log",
+        batchId: rec?.batchId,
+        taskId: msg.taskId,
+        targetNodeId: env.fromNodeId,
+        targetAgentId: rec?.agentId,
+        logLine: line.slice(0, 1000),
+      });
       return;
     }
 
     if (msg.type === "task.ack") {
       const rec = this.taskRecords.get(msg.taskId);
       if (rec) rec.state = msg.state;
+      this.activityStore.ingest({
+        eventId: randomUUID(),
+        timestamp: new Date().toISOString(),
+        originNodeId: env.fromNodeId,
+        initiator: this.config.node.id,
+        kind: "task.state",
+        batchId: rec?.batchId,
+        taskId: msg.taskId,
+        targetNodeId: env.fromNodeId,
+        targetAgentId: rec?.agentId,
+        state: msg.state,
+      });
       return;
     }
 
     if (msg.type === "task.approval_required") {
       const rec = this.taskRecords.get(msg.taskId);
+      const line = `[status] Waiting approval on ${msg.approverNodeId}: ${msg.summary}`;
       if (rec) {
         rec.state = "awaiting_approval";
-        rec.logs.push(`[status] Waiting approval on ${msg.approverNodeId}: ${msg.summary}`);
+        rec.logs.push(line);
       }
+      this.activityStore.ingest({
+        eventId: randomUUID(),
+        timestamp: new Date().toISOString(),
+        originNodeId: env.fromNodeId,
+        initiator: this.config.node.id,
+        kind: "task.state",
+        batchId: rec?.batchId,
+        taskId: msg.taskId,
+        targetNodeId: msg.approverNodeId,
+        targetAgentId: rec?.agentId,
+        state: "awaiting_approval",
+        logLine: line,
+      });
       return;
     }
 

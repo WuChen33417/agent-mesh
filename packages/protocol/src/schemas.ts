@@ -250,6 +250,65 @@ export const TaskCancelMessageSchema = z.object({
 });
 export type TaskCancelMessage = z.infer<typeof TaskCancelMessageSchema>;
 
+export const ActivityTaskStateSchema = z.enum([
+  "queued",
+  "awaiting_approval",
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+  "timeout",
+  "rejected",
+]);
+export type ActivityTaskState = z.infer<typeof ActivityTaskStateSchema>;
+
+export const ActivityEventKindSchema = z.enum([
+  "batch.started",
+  "batch.completed",
+  "task.created",
+  "task.state",
+  "task.log",
+  "task.completed",
+]);
+export type ActivityEventKind = z.infer<typeof ActivityEventKindSchema>;
+
+export const ActivityPlannedTaskSchema = z.object({
+  taskId: z.string(),
+  nodeId: z.string(),
+  agentId: z.string(),
+  prompt: z.string(),
+  dependsOn: z.array(z.string()).optional(),
+});
+export type ActivityPlannedTask = z.infer<typeof ActivityPlannedTaskSchema>;
+
+export const ActivityEventSchema = z.object({
+  eventId: z.string().min(1),
+  timestamp: z.string().min(1),
+  originNodeId: z.string().min(1),
+  initiator: z.string().min(1),
+  kind: ActivityEventKindSchema,
+  batchId: z.string().optional(),
+  taskId: z.string().optional(),
+  targetNodeId: z.string().optional(),
+  targetAgentId: z.string().optional(),
+  goal: z.string().optional(),
+  planMode: z.enum(["lead", "llm", "deterministic", "single"]).optional(),
+  prompt: z.string().optional(),
+  dependsOn: z.array(z.string()).optional(),
+  state: ActivityTaskStateSchema.optional(),
+  logLine: z.string().optional(),
+  result: TaskResultMessageSchema.optional(),
+  report: z.lazy(() => AggregatedBatchReportSchema).optional(),
+  plannedTasks: z.array(ActivityPlannedTaskSchema).optional(),
+});
+export type ActivityEvent = z.infer<typeof ActivityEventSchema>;
+
+export const ActivityEventMessageSchema = z.object({
+  type: z.literal("activity.event"),
+  event: ActivityEventSchema,
+});
+export type ActivityEventMessage = z.infer<typeof ActivityEventMessageSchema>;
+
 export const DataMessageSchema = z.discriminatedUnion("type", [
   ManifestSyncMessageSchema,
   TaskDispatchMessageSchema,
@@ -259,6 +318,7 @@ export const DataMessageSchema = z.discriminatedUnion("type", [
   TaskStreamMessageSchema,
   TaskResultMessageSchema,
   TaskCancelMessageSchema,
+  ActivityEventMessageSchema,
 ]);
 export type DataMessage = z.infer<typeof DataMessageSchema>;
 

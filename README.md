@@ -195,6 +195,32 @@ rm -f /tmp/agent-mesh-peer-test.yaml
 > - 若未出现 `Synced manifest`：检查樱花地址是否漏掉 `/ws` 或 `frpc` 是否正确映射了 `127.0.0.1:8787`。
 > - 若连上了但某个 Agent（`codex` / `agy` / `dsh`）报错退出：通常是本地 CLI 命令名、登录态或版本参数差异，查看终端 3 返回的 `error` 字段即可定位。
 
+---
+
+### 四、iPhone 手机实时汇总与远程调度（PWA，无需额外开隧道）
+
+电脑 A 现有的樱花 FRP **`8787` 隧道**直接自带手机端 Web 控制台（支持 Safari「添加到主屏幕」作为全屏 App 使用），无需装 App，也无需再多开端口。
+
+1. **电脑 A（宿主机）拉取最新代码并开启手机控制台**：
+   ```bash
+   cd agent-mesh
+   git pull origin main
+   pnpm install && pnpm build
+   # 已有旧配置时执行一次即可开启（新 init --role host 默认已开启）
+   pnpm agent-mesh mobile-enable
+   # 重启守护进程
+   pnpm agent-mesh start
+   ```
+   > 也可随时运行 `pnpm agent-mesh mobile-url` 查看访问地址与 `Mobile Token`。
+2. **iPhone 打开并固定到桌面**：
+   - Safari 打开 `http://<电脑A的樱花节点域名>:<远程端口>/`
+   - 输入终端打印的 **`Mobile Token`** 登录（独立的访问令牌，内置防爆破限流与 `HttpOnly` 会话 Cookie，与 `room.secret` 分离）
+   - 点 Safari 底部 **「分享 → 添加到主屏幕」**
+3. **手机端能力**：
+   - **动态汇总**：实时（SSE 推送）查看 `mac-a` 与 `mac-b` 两台电脑上所有 Agent 的提示词、分工子任务、流式日志、回复正文、Diff 产物与冲突提示（双机活动经 `X25519 + AES-256-GCM` E2EE 自动同步）。
+   - **发请求**：支持 **自动分工**、**点名呼叫**（指定 `mac-a`/`mac-b` 任意 Agent）、**双机自定义**（支持勾选依赖顺序），提交后立即切回汇总页实时看进度，也可一键取消或复制回复。
+   - **电脑节点**：查看在线电脑与各 Agent 并发/权限，点「呼叫」一键直达。
+
 更多细节见 [樱花 FRP 双黑苹果部署与三大 Agent 接入指南 (`docs/sakura-frp-setup.md`)](docs/sakura-frp-setup.md)。
 
 

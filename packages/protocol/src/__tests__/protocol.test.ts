@@ -80,4 +80,42 @@ describe("@agent-mesh/protocol", () => {
     });
     expect(parsed.type).toBe("node.heartbeat");
   });
+
+  it("encrypts and decrypts activity.event DataMessage with report", () => {
+    const alice = generateX25519KeyPair();
+    const bob = generateX25519KeyPair();
+    const aliceShared = deriveSharedKey(alice.privateKey, bob.publicKey, "room-act");
+    const bobShared = deriveSharedKey(bob.privateKey, alice.publicKey, "room-act");
+    const aad = buildEnvelopeAad("room-act", "mac-b", "mac-a", "msg-act-1");
+
+    const enc = encryptDataMessage(aliceShared, aad, {
+      type: "activity.event",
+      event: {
+        eventId: "evt-1",
+        timestamp: new Date().toISOString(),
+        originNodeId: "mac-b",
+        initiator: "mac-b",
+        kind: "batch.completed",
+        batchId: "batch-1",
+        goal: "Sync mobile feed",
+        planMode: "deterministic",
+        report: {
+          batchId: "batch-1",
+          goal: "Sync mobile feed",
+          status: "all_succeeded",
+          summary: "ok",
+          results: [],
+          conflicts: [],
+          degradedNotes: [],
+        },
+      },
+    });
+
+    const dec = decryptDataMessage(bobShared, aad, enc.nonce, enc.ciphertext);
+    expect(dec.type).toBe("activity.event");
+    if (dec.type === "activity.event") {
+      expect(dec.event.eventId).toBe("evt-1");
+      expect(dec.event.report?.status).toBe("all_succeeded");
+    }
+  });
 });

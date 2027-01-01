@@ -3,5 +3,8 @@ export * from "./security.js";
 export * from "./adapters/index.js";
 export * from "./planner.js";
 export * from "./aggregator.js";
+export * from "./activity-store.js";
+export * from "./mobile-ui.js";
+export * from "./mobile-handler.js";
 export * from "./control-server.js";
 export * from "./daemon.js";

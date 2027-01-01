@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { z } from "zod";
 import { BatchSubtaskInputSchema, PermissionModeSchema } from "@agent-mesh/protocol";
 import type { MeshDaemon } from "./daemon.js";
+import type { MobileWebHandler } from "./mobile-handler.js";
 
 const SendTaskBodySchema = z.object({
   nodeId: z.string().min(1),
@@ -67,6 +68,7 @@ export interface ControlServerOptions {
   port: number;
   token?: string;
   daemon: MeshDaemon;
+  mobileHandler?: MobileWebHandler;
 }
 
 export class ControlServer {
@@ -74,6 +76,7 @@ export class ControlServer {
   private readonly requestedPort: number;
   private readonly token?: string;
   private readonly daemon: MeshDaemon;
+  private readonly mobileHandler?: MobileWebHandler;
   private server: http.Server | null = null;
 
   constructor(options: ControlServerOptions) {
@@ -81,6 +84,7 @@ export class ControlServer {
     this.requestedPort = options.port;
     this.token = options.token;
     this.daemon = options.daemon;
+    this.mobileHandler = options.mobileHandler;
   }
 
   async start(): Promise<{ host: string; port: number; url: string }> {
@@ -115,6 +119,11 @@ export class ControlServer {
       const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
       const pathname = reqUrl.pathname;
 
+      if (this.mobileHandler && (!pathname.startsWith("/api/") || pathname.startsWith("/api/mobile/"))) {
+        const handled = await this.mobileHandler.handle(req, res);
+        if (handled) return;
+      }
+
       if (req.method === "GET" && pathname === "/api/health") {
         sendJson(res, 200, this.daemon.getHealth());
         return;
@@ -126,6 +135,15 @@ export class ControlServer {
           sendJson(res, 401, { error: "Unauthorized" });
           return;
         }
+      }
+
+      if (req.method === "GET" && pathname === "/api/activity") {
+        sendJson(res, 200, {
+          health: this.daemon.getHealth(),
+          nodes: this.daemon.listOnlineAgents({ onlineOnly: true }),
+          activity: this.daemon.getActivitySnapshot(),
+        });
+        return;
       }
 
       if (req.method === "GET" && pathname === "/api/agents") {
